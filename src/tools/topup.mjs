@@ -18,7 +18,7 @@ import { parseTransaction, decodeFunctionData, erc20Abi, keccak256 } from 'viem'
 import { compareDecimal, formatUnits, parseAmount } from '../amount.mjs';
 import { askApproval } from '../card.mjs';
 import { errorText, isInsufficientFunds, nodeText } from '../chain.mjs';
-import { exchangeLabel, normalizeExchange } from '../credentials/exchanges.mjs';
+import { EXCHANGE_CHOICES, exchangeLabel, normalizeExchange } from '../credentials/exchanges.mjs';
 import { hold, isHold } from '../errors.mjs';
 import { redact } from '../log.mjs';
 import { NETWORKS, explorerLink } from '../networks.mjs';
@@ -135,7 +135,7 @@ export function createTopupTools({
       return {
         error: 'UNKNOWN_EXCHANGE',
         hold: true,
-        message: 'exchange must be binance or bybit',
+        message: `exchange must be one of: ${EXCHANGE_CHOICES}`,
         nothingSent: true,
       };
     }
@@ -161,6 +161,9 @@ export function createTopupTools({
       const deposit = await fromExchange(label, 'read the deposit address', () =>
         venue.depositAddress(network),
       );
+      // A minimum the address read publishes (Gate, WhiteBIT) applies as well: the higher one holds.
+      const minimum = higherMinimum(networkStatus.minimum, deposit.minimum);
+      depositRules(label, network, { ...networkStatus, minimum }, args.amount);
       if (deposit.address.toLowerCase() === signer.address.toLowerCase()) {
         throw hold(
           'ADDRESS_IS_HOT_WALLET',
@@ -187,8 +190,11 @@ export function createTopupTools({
         amount: args.amount,
         amountUnits,
         balance: formatUnits(balance, network.decimals),
-        minimum: networkStatus.minimum,
+        minimum,
         dust,
+        tokenContractNote: networkStatus.contractUnconfirmed
+          ? `Token contract not confirmed by ${label}.`
+          : null,
         now: now(),
       });
       journal.save({ version: 1, state: 'prepared', plan });
@@ -204,6 +210,16 @@ export function createTopupTools({
     } catch (error) {
       return refusal(error);
     }
+  }
+
+  /**
+   * The higher of two deposit minimums ({known, value, field}): a known one over an unknown one,
+   * and of two known ones the larger (exact decimals). `extra` (from the address read) is optional.
+   */
+  function higherMinimum(base, extra) {
+    if (!extra?.known) return base;
+    if (!base.known || compareDecimal(extra.value, base.value) > 0) return extra;
+    return base;
   }
 
   /**
